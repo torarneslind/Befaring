@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="nb"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Befaring</title>
+<style>
+:root{--bg:#f4f5f3;--card:#fff;--fg:#1c2421;--mut:#5d6a65;--line:#d5dbd7;--acc:#0b5c56;--on:#fff;--warn:#a5361d}
+@media(prefers-color-scheme:dark){:root{--bg:#121715;--card:#1c2321;--fg:#e8edea;--mut:#9aa8a2;--line:#35403c;--acc:#5cc2b5;--on:#06201d;--warn:#ff8a6b}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,sans-serif}
+main{max-width:760px;margin:auto;padding:12px 12px 60px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:12px}
+h1{font-size:1.3rem;margin:4px 0 12px}h2{font-size:1rem;margin:0 0 8px}
+label{display:block;font-size:.85rem;color:var(--mut);margin-top:8px}
+input[type=text],input[type=date],textarea,select{width:100%;padding:10px;font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:8px}
+textarea{min-height:80px}
+button,.btn{font:inherit;padding:11px 14px;border-radius:8px;border:1px solid var(--acc);background:transparent;color:var(--acc);cursor:pointer;display:inline-block;margin:8px 6px 0 0}
+.pri{background:var(--acc);color:var(--on);font-weight:600}.del{border-color:var(--warn);color:var(--warn)}
+.btn input{display:none}
+.med{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}.med>div{max-width:100%}.med img{width:100px;height:100px;object-fit:cover;border-radius:6px;display:block}.med audio{max-width:100%}
+.x{font-size:.8rem;padding:4px 8px;margin-top:4px}#msg{position:fixed;bottom:0;left:0;right:0;background:var(--fg);color:var(--bg);padding:8px 12px;font-size:.9rem}#msg:empty{display:none}
+</style></head><body><main>
+<h1>Befaring</h1><div id="app"></div></main><div id="msg" role="status"></div>
+<script>
+const $=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c);return e};
+const say=(t,keep)=>{const m=document.getElementById('msg');m.textContent=t;clearTimeout(say.t);if(!keep)say.t=setTimeout(()=>m.textContent='',4000)};
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+let db,list=[],cur=null,rec=null,urls=[],queue=Promise.resolve();
+const downloads=window.claude?window.claude.use('downloads').catch(()=>null):Promise.resolve(null);
+function idb(){return new Promise((ok,no)=>{const r=indexedDB.open('befaring',1);r.onupgradeneeded=()=>r.result.createObjectStore('b',{keyPath:'id'});r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)})}
+function tx(mode,fn){return new Promise((ok,no)=>{const t=db.transaction('b',mode),r=fn(t.objectStore('b'));t.oncomplete=()=>ok(r.result);t.onerror=t.onabort=()=>no(t.error)})}
+function save(b=cur){if(!db){say('IKKE lagret: nettleseren tillater ikke lagring',true);return queue}queue=queue.then(()=>tx('readwrite',s=>s.put(b))).catch(()=>say('IKKE lagret – eksporter nå (lagringen kan være full)',true));return queue}
+function field(label,obj,key,type='text'){const i=$(type==='area'?'textarea':'input',{value:obj[key]||''});if(type!=='area')i.type=type;const b=cur;i.oninput=()=>{obj[key]=i.value;save(b)};return $('label',{},label,i)}
+function select(label,obj,key,opts){const s=$('select',{},...opts.map(o=>$('option',{value:o,textContent:o||'–'})));s.value=obj[key]||opts[0];const b=cur;s.onchange=()=>{obj[key]=s.value;save(b)};return $('label',{},label,s)}
+function twice(text,fn){const b=$('button',{className:'del x',textContent:text});let armed;b.onclick=()=>{if(armed)return fn();armed=1;b.textContent='Trykk igjen for å slette';setTimeout(()=>{armed=0;b.textContent=text},3000)};return b}
+async function shrink(f){try{const bm=await createImageBitmap(f,{imageOrientation:'from-image'}),k=Math.min(1,2400/Math.max(bm.width,bm.height)),c=$('canvas',{width:bm.width*k,height:bm.height*k});c.getContext('2d').drawImage(bm,0,0,c.width,c.height);const out=await new Promise(r=>c.toBlob(r,'image/jpeg',.85));return out?{blob:out,name:f.name.replace(/\.\w+$/,'')+'.jpg'}:{blob:f,name:f.name}}catch{return{blob:f,name:f.name}}}
+const getPos=()=>new Promise(ok=>{if(!navigator.geolocation)return ok(null);navigator.geolocation.getCurrentPosition(p=>ok({lat:+p.coords.latitude.toFixed(6),lon:+p.coords.longitude.toFixed(6),noyaktighet_m:Math.round(p.coords.accuracy),tid:new Date(p.timestamp).toISOString()}),()=>ok(null),{enableHighAccuracy:true,timeout:30000,maximumAge:10000})});
+const posText=p=>p?p.lat+', '+p.lon+' (±'+p.noyaktighet_m+' m)':'';
+function pick(label,accept,arr,opt={}){let pos;const b=cur,i=$('input',{type:'file',accept,multiple:!opt.capture});if(opt.capture)i.setAttribute('capture',opt.capture);
+ if(opt.capture)i.onclick=()=>{pos=getPos()};
+ i.onchange=async()=>{const files=[...i.files],added=[],where=pos;say('Lagrer …',true);for(const f of files){const m=f.type.startsWith('image/')&&opt.shrink?await shrink(f):{blob:f,name:f.name};const item={...m,id:uid(),tid:new Date().toISOString()};arr.push(item);added.push(item)}say('');await save(b);render();
+  if(where&&added.length){say('Henter posisjon …',true);const p=await where;if(p){added.forEach(m=>m.pos=p);await save(b);if(cur===b&&!/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName))render();say('Posisjon lagret (±'+p.noyaktighet_m+' m)')}else say('Ingen posisjon. Sjekk at stedstilgang er slått på for nettleseren.',true)}};
+ return $('label',{className:'btn'},label,i)}
+function media(arr){const d=$('div',{className:'med'});arr.forEach(m=>{const u=URL.createObjectURL(m.blob);urls.push(u);const t=m.blob.type;
+ const view=t.startsWith('image/')?$('a',{href:u,target:'_blank'},$('img',{src:u,alt:m.name})):t.startsWith('audio/')?$('audio',{src:u,controls:true}):$('a',{href:u,target:'_blank',download:m.name,textContent:m.name});
+ const b=cur;d.append($('div',{},view,$('br'),...(m.pos?[$('small',{textContent:posText(m.pos)}),$('br')]:[]),twice('Slett',()=>{arr.splice(arr.indexOf(m),1);save(b);render()})))});return d}
+async function record(p){if(rec){rec.stop();return}const b=cur;try{const s=await navigator.mediaDevices.getUserMedia({audio:true}),chunks=[],r=new MediaRecorder(s);r.punkt=p.id;
+ r.ondataavailable=e=>chunks.push(e.data);r.onstop=async()=>{s.getTracks().forEach(t=>t.stop());rec=null;const type=r.mimeType||'audio/webm';p.lyd.push({id:uid(),name:'opptak.'+(type.includes('mp4')?'m4a':type.includes('ogg')?'ogg':'webm'),blob:new Blob(chunks,{type}),tid:new Date().toISOString()});await save(b);render()};
+ r.start();rec=r;render()}catch{say('Opptak i appen er ikke tilgjengelig her. Bruk «Lydfil / opptaker».')}}
+function render(){urls.forEach(URL.revokeObjectURL);urls=[];const app=document.getElementById('app');app.textContent='';
+ const sel=$('select',{ariaLabel:'Velg befaring'},$('option',{value:'',textContent:'Velg befaring …'}),...list.map(b=>$('option',{value:b.id,textContent:(b.dato||'')+' '+(b.navn||'Uten navn')})));
+ sel.value=cur?cur.id:'';sel.onchange=()=>{if(rec)rec.stop();cur=list.find(b=>b.id===sel.value)||null;render()};
+ app.append($('div',{className:'card'},sel,$('button',{className:'pri',textContent:'Ny befaring',onclick:()=>{if(rec)rec.stop();cur={id:uid(),navn:'',dato:new Date().toLocaleDateString('sv'),refs:[],punkter:[],neste:1};list.push(cur);save();render()}})));
+ if(!cur)return;
+ const head=$('div',{className:'card'},field('Prosjekt / anlegg',cur,'navn'),field('Oppdragsnr.',cur,'oppdrag'),field('Dato',cur,'dato','date'),field('Deltakere',cur,'deltakere'),field('Vær / magasinvannstand',cur,'forhold'));
+ const refs=$('div',{className:'card'},$('h2',{textContent:'Referanser og tegninger'}),media(cur.refs),pick('Legg til fil','application/pdf,image/*',cur.refs),field('Referanser (dok.nr., rapporter)',cur,'reftekst','area'));
+ app.append(head,refs);
+ cur.punkter.forEach(p=>{const b=cur;app.append($('div',{className:'card'},$('h2',{textContent:p.nr}),field('Sted / konstruksjonsdel',p,'sted'),field('Observasjon',p,'obs','area'),
+  select('Type',p,'type',['Observasjon','Avvik','Tiltak']),select('Prioritet',p,'pri',['','Høy','Middels','Lav']),field('Tiltak',p,'tiltak','area'),field('Ansvarlig',p,'ansvar'),field('Frist',p,'frist','date'),
+  media(p.bilder),pick('Ta bilde','image/*',p.bilder,{capture:'environment',shrink:1}),pick('Velg bilder','image/*',p.bilder,{shrink:1}),
+  media(p.lyd),$('button',{textContent:rec&&rec.punkt===p.id?'■ Stopp opptak':'● Ta opp',className:rec&&rec.punkt===p.id?'del':'',onclick:()=>record(p)}),pick('Lydfil / opptaker','audio/*',p.lyd),
+  $('br'),twice('Slett punkt '+p.nr,()=>{if(rec&&rec.punkt===p.id)rec.stop();b.punkter.splice(b.punkter.indexOf(p),1);save(b);render()})))});
+ app.append($('button',{className:'pri',textContent:'+ Nytt punkt',onclick:()=>{cur.punkter.push({id:uid(),nr:'P'+String(cur.neste++).padStart(2,'0'),type:'Observasjon',bilder:[],lyd:[],tegning:null});save();render();document.querySelectorAll('.card h2')[cur.punkter.length].scrollIntoView()}}),
+  $('button',{textContent:'Eksporter zip',onclick:exportZip}),$('div',{},twice('Slett hele befaringen',async()=>{if(rec)rec.stop();const id=cur.id;await queue;if(db)await tx('readwrite',s=>s.delete(id));list=list.filter(b=>b.id!==id);cur=null;render()})));}
+const CRC=Array.from({length:256},(_,n)=>{for(let k=0;k<8;k++)n=n&1?0xedb88320^(n>>>1):n>>>1;return n>>>0});
+const crc=a=>{let c=~0;for(let i=0;i<a.length;i++)c=CRC[(c^a[i])&255]^(c>>>8);return ~c>>>0};
+async function zip(files){const parts=[],dir=[];let off=0;const d=new Date(),dt=((d.getFullYear()-1980)<<9)|((d.getMonth()+1)<<5)|d.getDate();
+ const h=(n,f)=>{const a=new Uint8Array(n),v=new DataView(a.buffer);f.forEach(([o,s,x])=>s===4?v.setUint32(o,x,true):v.setUint16(o,x,true));return a};
+ for(const [name,blob] of files){const nm=new TextEncoder().encode(name),data=new Uint8Array(await blob.arrayBuffer()),c=crc(data),n=data.length;
+  parts.push(h(30,[[0,4,0x04034b50],[4,2,20],[6,2,0x800],[12,2,dt],[14,4,c],[18,4,n],[22,4,n],[26,2,nm.length]]),nm,data);
+  dir.push(h(46,[[0,4,0x02014b50],[4,2,20],[6,2,20],[8,2,0x800],[14,2,dt],[16,4,c],[20,4,n],[24,4,n],[28,2,nm.length],[42,4,off]]),nm);off+=30+nm.length+n}
+ const size=dir.reduce((s,a)=>s+a.length,0);return new Blob([...parts,...dir,h(22,[[0,4,0x06054b50],[8,2,files.length],[10,2,files.length],[12,4,size],[16,4,off]])],{type:'application/zip'})}
+const safe=s=>s.replace(/[^\p{L}\p{N}._ -]/gu,'_');
+async function exportZip(){if(rec){say('Stopp opptaket først');return}try{say('Pakker …',true);const b=cur,files=[];
+ const add=(dir,pre,m,i)=>{const path=dir+'/'+pre+'_'+String(i+1).padStart(2,'0')+'_'+safe(m.name);files.push([path,m.blob]);if(dir==='bilder')photos.push([path,pre,m.tid,m.pos?.lat,m.pos?.lon,m.pos?.noyaktighet_m]);return{fil:path,tid:m.tid,pos:m.pos}};
+ const photos=[['Fil','Punkt','Lagt inn (UTC)','Breddegrad','Lengdegrad','Nøyaktighet (m)']];
+ const data={...b,refs:b.refs.map((m,i)=>add('referanser','R',m,i)),punkter:b.punkter.map(p=>({...p,bilder:p.bilder.map((m,i)=>add('bilder',p.nr,m,i)),lyd:p.lyd.map((m,i)=>add('lyd',p.nr,m,i))}))};
+ const q=v=>{let s=String(v||'');if(/^[=+\-@]/.test(s))s="'"+s;return'"'+s.replace(/"/g,'""')+'"'};
+ const toCsv=rows=>new Blob(['\ufeff'+rows.map(r=>r.map(q).join(';')).join('\r\n')]);
+ const rows=[['ID','Type','Prioritet','Sted','Observasjon','Tiltak','Ansvarlig','Frist'],...b.punkter.map(p=>[p.nr,p.type,p.pri,p.sted,p.obs,p.tiltak,p.ansvar,p.frist])];
+ files.push(['befaring.json',new Blob([JSON.stringify(data,null,2)])],['punktliste.csv',toCsv(rows)],['bildeliste.csv',toCsv(photos)]);
+ const out=await zip(files),filename=safe('Befaring '+(b.dato||'')+' '+(b.navn||''))+'.zip',dl=await downloads;
+ if(dl)await dl.save({filename,data:out});else{const a=$('a',{href:URL.createObjectURL(out),download:filename});document.body.append(a);a.click();a.remove()}
+ say('Eksport startet ('+(out.size/1e6).toFixed(1)+' MB). Sjekk at filen ligger i nedlastinger.')}catch(e){say('Eksport ble ikke fullført: '+(e.message||e.code||'avbrutt'),true)}}
+(async()=>{try{db=await idb();list=await tx('readonly',s=>s.getAll());navigator.storage?.persist?.().catch(()=>{})}catch{say('Lagring er ikke tilgjengelig i denne visningen. Data går tapt ved lukking.',true)}cur=list.at(-1)||null;render()})();
+if('serviceWorker' in navigator&&!window.claude)navigator.serviceWorker.register('sw.js').catch(()=>{});
+</script></body></html>
